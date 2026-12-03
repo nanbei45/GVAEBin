@@ -1,0 +1,14 @@
+{
+  "scope": "synthetic microbenchmarks only",
+  "kmer_bases": 1000000,
+  "kmer_old_seconds": 0.29876621000585146,
+  "kmer_new_seconds": 0.019182873977115378,
+  "fasta_old_seconds": 0.1886899560049642,
+  "fasta_new_seconds": 0.0002455600188113749,
+  "candidate_bins": 8500,
+  "candidate_old_seconds": 1.0720582689973526,
+  "candidate_new_seconds": 0.05375103201367892,
+  "merge_clusters": 1000,
+  "merge_old_seconds": 0.254532791004749,
+  "merge_new_seconds": 0.041481762018520385
+}
