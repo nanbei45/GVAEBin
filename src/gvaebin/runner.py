@@ -12,11 +12,11 @@ import numpy as np
 import torch
 from Bio import SeqIO
 
-from .model import assess_bin_quality_from_markers, sequence_index, train_with_quality_guided_graph_fast
+from .model import assess_bin_quality_from_markers, finalize_sample_bins, train_with_quality_guided_graph_fast
 
 
 def bin_sample(sample, graphs, reference, marker_index, output, device="cpu", epochs=9999999,
-               adapt_epochs=500, rounds=5, clustering_mode="no_hifi"):
+               adapt_epochs=500, rounds=5, clustering_mode="nanopore"):
     output = Path(output).resolve()
     # Only this generated, per-sample result directory is ever replaced.
     if output.name != sample or output.parent.name != "bins" or not output.is_relative_to(Path(graphs).resolve().parent):
@@ -39,25 +39,24 @@ def bin_sample(sample, graphs, reference, marker_index, output, device="cpu", ep
         )
     else:
         # The original neural network cannot train BatchNorm on a single node.
-        comp, cont, domain = assess_bin_quality_from_markers(contigs, marker_index, logger)
-        if comp >= 90 and cont <= 5:
-            folder = output / "hq_bins"
-            folder.mkdir()
-            SeqIO.write(sequence_index(str(reference))[contigs[0]], folder / f"{sample}_single.fasta", "fasta")
+        finalize_sample_bins(output, sample, reference, contigs, [], contigs, [0] * len(contigs), logger)
     assigned = set()
     with (output / "membership.tsv").open("w") as members, (output / "bin_quality.tsv").open("w") as quality:
         mw, qw = csv.writer(members, delimiter="\t"), csv.writer(quality, delimiter="\t")
         mw.writerow(["sample", "bin", "contig"])
         qw.writerow(["sample", "bin", "n_contigs", "length", "marker_completeness", "marker_contamination", "domain"])
-        for path in sorted((output / "hq_bins").glob("*.fasta")):
-            records = list(SeqIO.parse(path, "fasta"))
+        for path in sorted((output / "samples_bins").glob("*.fasta")):
+            with path.open() as handle:
+                records = list(SeqIO.parse(handle, "fasta"))
             names = [r.id for r in records]
             comp, cont, domain = assess_bin_quality_from_markers(names, marker_index, logger)
             qw.writerow([sample, path.stem, len(names), sum(map(len, records)), comp, cont, domain])
             mw.writerows((sample, path.stem, name) for name in names)
+            if len(names) != len(set(names)) or assigned.intersection(names):
+                raise ValueError(f"Duplicate contig assignment in {path}")
             assigned.update(names)
-    index = sequence_index(str(reference))
-    SeqIO.write((index[name] for name in contigs if name not in assigned), output / "unbinned.fasta", "fasta")
+    if assigned != set(contigs):
+        raise ValueError(f"{sample}: final bins must contain every model-input contig exactly once")
     torch.save({"python": random.getstate(), "numpy": np.random.get_state(),
                 "torch": torch.get_rng_state(),
                 "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []},

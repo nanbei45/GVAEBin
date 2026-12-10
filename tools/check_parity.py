@@ -37,34 +37,23 @@ logger.addHandler(logging.NullHandler())
 torch.set_num_threads(1)
 rng = np.random.default_rng(81)
 
-# Network, loss and gradient equivalence with identical weights and random draws.
-g = dgl.graph(([0, 1, 2, 3], [1, 2, 3, 0]), num_nodes=4)
-g.edata["etype"] = torch.tensor([0, 1, 0, 1])
-g.edata["weight"] = torch.ones(4, 1)
-a, s = torch.softmax(torch.randn(4, 3), 1), torch.randn(4, 7)
-old_net, new_net = old.GraphVAE(3, 7, dropout=0.4), new.GraphVAE(3, 7, dropout=0.4)
-new_net.load_state_dict(old_net.state_dict())
-torch.manual_seed(123)
-old_out = old_net(g, a, s)
-old_loss = old.vae_loss(a, old_out[0], s, *old_out[1:])[0]
-old_loss.backward()
-torch.manual_seed(123)
-new_out = new_net(g, a, s)
-new_loss = new.vae_loss(a, new_out[0], s, *new_out[1:])[0]
-new_loss.backward()
-for x, y in zip(old_out, new_out):
+# Loss formulas remain unchanged; the two-layer network is an intentional revision.
+ab = torch.softmax(torch.randn(4, 3), dim=1)
+ab_log = torch.log_softmax(torch.randn(4, 3), dim=1)
+seq, reconstruction = torch.randn(4, 7), torch.randn(4, 7)
+mu, logvar = torch.randn(4, 128), torch.randn(4, 128)
+before = old.vae_loss(ab, ab_log, seq, reconstruction, mu, logvar)
+after = new.vae_loss(ab, ab_log, seq, reconstruction, mu, logvar)
+for x, y in zip(before, after):
     torch.testing.assert_close(x, y, rtol=0, atol=0)
-for x, y in zip(old_net.parameters(), new_net.parameters()):
-    if x.grad is not None:
-        torch.testing.assert_close(x.grad, y.grad, rtol=0, atol=0)
-print("PASS: network, VAE loss and gradients are identical")
+print("PASS: unchanged VAE loss formulas; network equality is not asserted after the two-layer revision")
 
 contigs = [f"s__contig_{i}" for i in range(80)]
 markers = MarkerIndex({name: {"bacteria": [f"m{i % 120}"]} for i, name in enumerate(contigs)})
 emb = rng.normal(size=(80, 8))
 emb /= np.linalg.norm(emb, axis=1, keepdims=True)
-for mode in ("hifi", "no_hifi"):
-    before = old.multi_scale_full_binning_pipeline(logger, emb, [2, 4, 6], False, mode)
+for mode in ("hifi", "nanopore"):
+    before = old.multi_scale_full_binning_pipeline(logger, emb, [2, 4, 6], False, "no_hifi" if mode == "nanopore" else mode)
     after = new.multi_scale_full_binning_pipeline(logger, emb, [2, 4, 6], False, mode)
     for x, y in zip(before, after):
         np.testing.assert_array_equal(x["labels"], y["labels"])
@@ -79,8 +68,8 @@ for threshold in (0., 0.3, 0.95):
     points = rng.normal(size=(600, 8))
     points /= np.linalg.norm(points, axis=1, keepdims=True)
     labs = np.repeat(np.arange(300), 2)
-    for mode in ("hifi", "no_hifi"):
-        x = old.merge_small_clusters(logger, labs, points, merge_cos_thr=threshold, data_type=mode, verbose=False)
+    for mode in ("hifi", "nanopore"):
+        x = old.merge_small_clusters(logger, labs, points, merge_cos_thr=threshold, data_type="no_hifi" if mode == "nanopore" else mode, verbose=False)
         y = new.merge_small_clusters(logger, labs, points, merge_cos_thr=threshold, data_type=mode, verbose=False)
         np.testing.assert_array_equal(x, y)
 print("PASS: exact connected components, merge ties and noise labels at three thresholds")

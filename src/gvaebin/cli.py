@@ -33,7 +33,8 @@ def parser():
         p.add_argument("--markers-dir", help="Directory containing bac120_hmm/ and ar53_hmm/")
         p.add_argument("--bac120", help="Combined 120-model bacterial HMM")
         p.add_argument("--ar53", help="Combined 53-model archaeal HMM")
-        p.add_argument("--abundance", choices=["coverage", "rpkm"], default="coverage")
+        p.add_argument("--abundance", choices=["rpkm", "coverage"], default="rpkm",
+                       help="Abundance feature: rpkm_normalized (default) or coverage_depth")
         p.add_argument("--kmer", type=int, choices=[4, 5], default=5)
         p.add_argument("--pca-method", choices=["incremental", "full"], default="incremental")
         p.add_argument("--pca-components", type=positive, default=512)
@@ -44,8 +45,8 @@ def parser():
         p.add_argument("--epochs", type=positive, default=9999999, help="Pretraining cap; original patience=50 and delta=1e-4 remain active")
         p.add_argument("--adapt-epochs", type=positive, default=500)
         p.add_argument("--rounds", type=positive, default=5)
-        p.add_argument("--clustering-mode", choices=["no_hifi", "hifi"], default="no_hifi",
-                       help="Original model defaults to no_hifi, independently of mapping read type")
+        p.add_argument("--clustering-mode", choices=["nanopore", "hifi"], default="nanopore",
+                       help="Original model defaults to nanopore, independently of mapping read type")
         p.add_argument("--bin-samples", nargs="+", help="Bin only these assemblies; retain all samples for feature construction")
         p.add_argument("--force", action="store_true", help="Recompute generated stage outputs; never changes input files")
     return root

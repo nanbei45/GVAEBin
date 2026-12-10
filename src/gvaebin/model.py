@@ -1,6 +1,4 @@
-"""Original GVAEBin network, training schedule, clustering and selection rules.
-Only documented I/O, lookup and memoization optimizations are applied.
-"""
+"""Two-layer gated GVAEBin with five clustering scales and marker-guided recovery."""
 
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -121,8 +119,11 @@ class GraphVAE(nn.Module):
         x1 = self.rel1(g, h, etypes, edge_weight)
         x1 = F.relu(self.bn1(x1))
         x1 = self.dropout(x1)
-        mu = self.mu_layer(x1)
-        logvar = self.logvar_layer(x1)
+        x2 = self.rel2(g, x1, etypes, edge_weight)
+        x2 = F.relu(self.bn2(x2))
+        x2 = self.dropout(x2)
+        mu = self.mu_layer(x2)
+        logvar = self.logvar_layer(x2)
         return (mu, logvar)
 
     def reparameterize(self, mu, logvar):
@@ -429,13 +430,13 @@ def merge_small_clusters(logger, labels, emb_norm, size_thresh=100, merge_cos_th
         logger.info(f'[Merge] Final: {final_clusters} clusters total, {single_contig_clusters} single-contig clusters after {iteration} iterations')
     return labels
 
-def multi_scale_full_binning_pipeline(logger, emb_norm, min_cluster_sizes=[2, 4, 6, 8, 10, 12], verbose=True, data_type='hifi'):
+def multi_scale_full_binning_pipeline(logger, emb_norm, min_cluster_sizes=[2, 4, 6, 8, 10], verbose=True, data_type='hifi'):
     """多尺度聚类管道，使用不同的min_cluster_size参数"""
     if data_type == 'hifi':
         size_thresh = 100
-        merge_cos_thr = 0.95
+        merge_cos_thr = 0.9
         max_iterations = 5
-        intra_cluster_cos_thr = 0.95
+        intra_cluster_cos_thr = 0.9
         noise_ratio_thr = 0.2
     else:
         size_thresh = 100
@@ -766,12 +767,73 @@ def remove_hq_contigs_only(hq_contigs_info, current_indices, current_contigs, al
     logger.info(f'[HQ_SINGLE_REMOVE] Removed {len(remove_indices)} single HQ contigs')
     return (remove_indices, saved_bins)
 
-def train_with_quality_guided_graph_fast(g, abundance_feat, seq_feat, contigs_list, all_contigs_fasta_path, output_dir, sample_name, device, marker_index, pretrain_epochs=9999999, dec_finetune_epochs=500, center_update_every=50, max_iter_rounds=5, lr=0.001, hq_comp_thresh=90.0, hq_cont_thresh=5, data_type='no_hifi'):
+def finalize_sample_bins(output_dir, sample_name, reference, contigs, selected_bins,
+                         remaining_contigs, remaining_labels, logger):
+    """Export one disjoint partition: selected bins first, then remaining clusters."""
+    output_dir = Path(output_dir)
+    expected = set(contigs)
+    if len(expected) != len(contigs) or len(remaining_contigs) != len(remaining_labels):
+        raise ValueError("Contig IDs or final clustering labels are inconsistent")
+    staging = output_dir / '.samples_bins_final'
+    staging.mkdir()
+    index = sequence_index(str(reference))
+    assigned, conflicts, paths = {}, [], []
+
+    def write_bin(name, records):
+        kept = []
+        for record in records:
+            if record.id not in expected:
+                raise ValueError(f"Unexpected contig in final bins: {record.id}")
+            if record.id in assigned:
+                conflicts.append((record.id, assigned[record.id], name))
+                continue
+            assigned[record.id] = name
+            kept.append(record)
+        if kept:
+            path = staging / f'{name}.fasta'
+            if path.exists():
+                raise ValueError(f"Final bin name collision: {name}")
+            SeqIO.write(kept, path, 'fasta')
+            paths.append(path.name)
+
+    # Keep the original extraction order; later bins cannot reuse an assigned contig.
+    for path in dict.fromkeys(map(str, selected_bins)):
+        path = Path(path)
+        with path.open() as handle:
+            write_bin(path.stem, SeqIO.parse(handle, 'fasta'))
+    groups = defaultdict(list)
+    for name, label in zip(remaining_contigs, remaining_labels):
+        label = int(label)
+        # A noise label does not define a shared genome: retain each as a singleton.
+        key = ('noise', name) if label < 0 else ('cluster', label)
+        groups[key].append(name)
+    for number, names in enumerate(groups.values(), 1):
+        write_bin(f'{sample_name}_remaining_{number:06d}', (index[name] for name in names))
+    missing = expected - assigned.keys()
+    if missing:
+        raise ValueError(f"Final bins are missing {len(missing)} contigs: {sorted(missing)[:3]}")
+    with (output_dir / 'assignment_conflicts.tsv').open('w') as handle:
+        writer = csv.writer(handle, delimiter='\t')
+        writer.writerow(['contig', 'retained_bin', 'skipped_bin'])
+        writer.writerows(conflicts)
+    bins_dir = output_dir / 'samples_bins'
+    if bins_dir.exists():
+        shutil.rmtree(bins_dir)
+    staging.rename(bins_dir)
+    hq_dir = output_dir / 'hq_bins'
+    if hq_dir.exists():
+        shutil.rmtree(hq_dir)
+    logger.info(f'[FinalBins] Saved {len(paths)} bins, {len(assigned)} unique contigs; '
+                f'resolved {len(conflicts)} repeated assignments')
+    return [str(bins_dir / name) for name in paths]
+
+
+def train_with_quality_guided_graph_fast(g, abundance_feat, seq_feat, contigs_list, all_contigs_fasta_path, output_dir, sample_name, device, marker_index, pretrain_epochs=9999999, dec_finetune_epochs=500, center_update_every=50, max_iter_rounds=5, lr=0.001, hq_comp_thresh=90.0, hq_cont_thresh=5, data_type='nanopore'):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     log_dir = output_dir / f'log'
     log_dir.mkdir(parents=True, exist_ok=True)
-    final_hq_dir = output_dir / f'hq_bins'
+    final_hq_dir = output_dir / 'hq_bins'
     final_hq_dir.mkdir(parents=True, exist_ok=True)
     tmp_bin_dir = output_dir / f'samples_bins'
     tmp_bin_dir.mkdir(parents=True, exist_ok=True)
@@ -844,12 +906,12 @@ def train_with_quality_guided_graph_fast(g, abundance_feat, seq_feat, contigs_li
         contamination_levels = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4]
         if round_no == 1:
             logger.info('[LABEL] Using full_binning_pipeline for initialization (first round)')
-            all_clustering_results = multi_scale_full_binning_pipeline(logger, mu_np, min_cluster_sizes=[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 25, 30], verbose=True, data_type=data_type)
+            all_clustering_results = multi_scale_full_binning_pipeline(logger, mu_np, min_cluster_sizes=[2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30], verbose=True, data_type=data_type)
             labels, scg_results, selected_bins_info = integrate_multiscale_clusters(logger, all_clustering_results, current_contigs, marker_index, sample_name, hq_comp_thresh=hq_comp_thresh, contamination_levels=contamination_levels)
             model.init_centers_from_labels(mu_enc.detach(), labels, current_g.device)
         else:
             contamination_levels.append(0.4 + 0.025 * (round_no - 1))
-            all_clustering_results = multi_scale_full_binning_pipeline(logger, mu_np, min_cluster_sizes=[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 25, 30], verbose=True, data_type=data_type)
+            all_clustering_results = multi_scale_full_binning_pipeline(logger, mu_np, min_cluster_sizes=[2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30], verbose=True, data_type=data_type)
             labels, scg_results, selected_bins_info = integrate_multiscale_clusters(logger, all_clustering_results, current_contigs, marker_index, sample_name, hq_comp_thresh=hq_comp_thresh, contamination_levels=contamination_levels)
             model.init_centers_from_labels(mu_enc.detach(), labels, current_g.device)
         round_tmp_bin_dir.mkdir(parents=True, exist_ok=True)
@@ -960,4 +1022,5 @@ def train_with_quality_guided_graph_fast(g, abundance_feat, seq_feat, contigs_li
     logger.info(f'[MAIN] Remaining contigs: {len(current_indices)}')
     torch.save(model.state_dict(), output_dir / 'model.pt')
     (output_dir / 'remaining_nodes.tsv').write_text('contig\n' + ''.join((name + '\n' for name in current_contigs)))
-    return all_hq_bins_saved
+    return finalize_sample_bins(output_dir, sample_name, all_contigs_fasta_path,
+                                contigs_list, all_hq_bins_saved, current_contigs, labels, logger)

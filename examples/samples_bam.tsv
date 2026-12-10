@@ -1,3 +1,0 @@
-sample	contigs	reads	bam	read_type
-lake1	/data/assemblies/lake1.fa		/data/bam/lake1.sorted.bam	hifi
-lake2	/data/assemblies/lake2.fasta		/data/bam/lake2.sorted.bam	hifi

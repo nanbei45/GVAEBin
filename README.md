@@ -2,8 +2,6 @@
 
 GVAEBin bins long-read metagenomic assemblies using sequence composition, cross-sample abundance and relational graph variational learning. Supply **one contig FASTA per sample**, plus QC long reads or BAM alignments for each sample. Samples contribute abundance dimensions to a common reference; graphs and bins are produced separately for each assembly.
 
-The packaged training core preserves the supplied network, loss, multiscale clustering, marker scoring, selection order and early-stopping rules. Runtime improvements concern repeated I/O, feature counting and candidate evaluation. See [algorithm and performance notes](docs/algorithm.md).
-
 ## Installation
 
 Linux is the supported pipeline platform. Minimap2, samtools, Prodigal and HMMER must be on `PATH`. GPU use additionally requires a compatible NVIDIA driver, PyTorch and DGL build. DGL is installed separately because its CPU/CUDA wheels differ.
@@ -28,7 +26,7 @@ Provide the combined **bac120 (120 models)** and **ar53 (53 models)** HMM files.
 For matching filenames, put `sample1.fa`, `sample2.fasta`, etc. in one directory, and `sample1.fastq.gz`, `sample2.fastq.gz`, etc. in another:
 
 ```bash
-PYTHONHASHSEED=42 gvaebin run \
+gvaebin run \
   --contigs-dir assemblies --reads-dir qc \
   --read-type hifi --markers-dir /path/to/markers \
   --threads 16 --device cuda:0 --out results/run1
@@ -41,7 +39,7 @@ Use `--read-type ont` for Nanopore or `clr` for PacBio CLR. Each sample's reads 
 For custom paths or mixed input modes, use [a tab-separated sample sheet](examples/samples_reads.tsv):
 
 ```bash
-PYTHONHASHSEED=42 gvaebin run --samples samples.tsv \
+gvaebin run --samples samples.tsv \
   --markers-dir /path/to/markers --threads 16 --out results/run1
 ```
 
@@ -50,7 +48,7 @@ Required columns are `sample`, `contigs`, and exactly one non-empty `reads` or `
 ## Run from existing BAMs
 
 ```bash
-PYTHONHASHSEED=42 gvaebin run \
+gvaebin run \
   --contigs-dir assemblies --bam-dir bam \
   --contig-ids original --markers-dir /path/to/markers \
   --threads 16 --out results/from_bam
@@ -90,20 +88,20 @@ Repeat a command to resume. A stage is skipped only when its successful checkpoi
 | Option | Default | Meaning |
 |---|---:|---|
 | `--min-contig-length` | 1000 | Minimum model/marker contig length; composition PCA and abundance include all input contigs |
-| `--abundance` | coverage | Original aligned-reference-span depth; `rpkm` selects fractional read-count RPKM |
+| `--abundance` | rpkm | Uses `rpkm_normalized` from `features/rpkm.tsv`; `coverage` explicitly selects aligned-reference-span depth |
 | `--kmer` | 5 | Composition uses A,T,C,G product order, without reverse-complement collapsing |
 | `--pca-method` | incremental | Whitened IncrementalPCA, followed by Z-score and appended GC; `full` is the separate original 95%-variance PCA alternative |
 | `--pca-components` | 512 | IncrementalPCA components; reduced only when the input cannot support this many |
 | `--pca-batch-size` | 5000 | Original IncrementalPCA batch size |
 | `--fixed-k` | unset | Otherwise adaptive `min(20, max(3, int(log2(n)/2)))` |
-| `--clustering-mode` | no_hifi | Preserves the active original training default; `hifi` switches to its alternate merge/noise branch and first-round single-contig checks |
+| `--clustering-mode` | nanopore | Preserves the active original training default; `hifi` switches to its alternate merge/noise branch and first-round single-contig checks |
 | `--epochs` | 9999999 | Pretraining ceiling; original patience 50 and minimum improvement 1e-4 stop training |
 | `--adapt-epochs` | 500 | Adaptation ceiling; original patience 25, minimum 50 epochs and improvement 1e-4 apply |
 | `--rounds` | 5 | Maximum extraction/adaptation rounds |
 | `--device` | auto | `cuda:0` when available, otherwise CPU |
 | `--seed` | 42 | Python/NumPy/PyTorch seed; deterministic CUDA settings retained |
 
-Mapping read type and clustering mode are separate parameters. Selecting `--read-type hifi` does **not** silently change the active original clustering default. Reducing epoch limits, changing modes, PCA, graph K, or abundance type can change results; those are user choices, not claimed speed optimizations. All default cluster scales and contamination levels are retained.
+Mapping read type and clustering mode are separate parameters. Selecting `--read-type hifi` does **not** silently change the active original clustering default. Reducing epoch limits, changing modes, PCA, graph K, or abundance type can change results; those are user choices, not claimed speed optimizations. The five clustering scales are fixed at 2, 4, 6, 8 and 10; contamination levels follow the documented candidate-selection sweep.
 
 `--threads` controls mapper/HMM/PyTorch CPU work. HNSW retains its original library threading behavior; changing the construction thread schedule can affect approximate neighbors. On a filesystem that blocks script execution, use `python -m gvaebin` in place of the `gvaebin` executable after installation.
 
@@ -118,24 +116,11 @@ prepared/contigs.tsv        source sample, original ID, unique ID, length
 features/                  RPKM, depth, k-mer cache, PCA/GC features
 graphs/                    one graph and node-order JSON per sample
 markers/                   Prodigal proteins and raw HMM tables
-bins/SAMPLE/hq_bins/        bins retained by the original selection routine
+bins/SAMPLE/samples_bins/*.fasta  selected bins and final remaining clusters
 bins/SAMPLE/bin_quality.tsv marker estimates for each exported bin
 bins/SAMPLE/membership.tsv  sample/bin/contig rows using unique IDs
-bins/SAMPLE/unbinned.fasta  contigs not exported into retained bins
+bins/SAMPLE/assignment_conflicts.tsv  repeated assignments resolved during export
 bins/SAMPLE/model.pt        final model weights, when neural training ran
 bins/SAMPLE/rng_state.pt    trusted local resume state, not a model for third-party loading
 bins/SAMPLE/log/            training log
 ```
-
-`hq_bins` retains its historical name for compatibility. **It does not certify that every file meets a 90%/5% genome-quality standard.** The supplied first-round selection sweeps contamination allowances from 5% through 40%, and later rounds append a higher allowance. The final retention logic is preserved; inspect `bin_quality.tsv` and use independent genome-quality assessment before reporting high-quality MAG counts. Marker estimates retain the original formula: completeness = distinct markers / 120 or 53; contamination = (total contig-level marker hits − distinct markers) / total hits. Repeated hits for the same marker within one contig are collapsed, exactly as in the source. These estimates are not CheckM/CheckM2 results and do not establish all MIMAG high-quality criteria.
-
-## Validation
-
-```bash
-PYTHONPATH=src python -m unittest discover -s tests -v
-PYTHONPATH=src python tools/check_parity.py /path/to/original_four_scripts
-```
-
-The parity script checks model outputs/gradients, features, graph edges, both clustering branches, greedy selection, candidate assessment, and removal remapping. Development validation and limits are listed in `docs/validation.md`. The source snapshots are kept outside the public package; the parity command needs your own reference copy. No large production run is started by these tests.
-
-License selection, manuscript citation and repository URL remain for the authors to supply before public release. No database or research data are included.

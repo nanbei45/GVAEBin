@@ -63,7 +63,7 @@ logging.disable(logging.CRITICAL)
 logger = logging.getLogger("benchmark")
 names = [f"s__c_{i}" for i in range(500)]
 markers = MarkerIndex({name: {"bacteria": [f"m{i}" for i in range(120)]} for name in names})
-scales = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 25, 30]
+scales = [2, 4, 6, 8, 10]
 trials = [{"min_cluster_size": scale, "labels": np.arange(len(names))} for scale in scales]
 levels = [.05, .1, .15, .2, .25, .3, .35, .4]
 before = old_model.integrate_multiscale_clusters(logger, trials, names, markers, "s", 90, levels)

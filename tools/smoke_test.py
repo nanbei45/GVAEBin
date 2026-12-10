@@ -108,6 +108,8 @@ with (positive / "bins/positive/bin_quality.tsv").open() as f:
     retained = list(csv.DictReader(f, delimiter="\t"))
 assert len(retained) == 1 and float(retained[0]["marker_completeness"]) == 100
 assert (positive / "bins/positive/unbinned.fasta").stat().st_size == 0
+assert not (positive / "bins/positive/hq_bins").exists()
+assert (positive / "bins/positive" / (retained[0]["bin"] + ".fasta")).is_file()
 logging.disable(logger_level)
 print("PASS: positive marker-selected bin export and empty remaining graph")
 (root / "result.json").write_text(json.dumps({"qc_pipeline": "passed", "resume": "passed",

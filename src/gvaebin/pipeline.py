@@ -35,7 +35,7 @@ def stage(root, name, inputs, outputs, settings, action, force=False):
     if not all(p.exists() for p in outputs):
         raise RuntimeError(f"{name}: expected outputs were not produced")
     if name.startswith("bin_"):
-        outputs = [*outputs, *sorted((outputs[0].parent / "hq_bins").glob("*.fasta"))]
+        outputs = [*outputs, *sorted((outputs[0].parent / "samples_bins").glob("*.fasta"))]
         model_file = outputs[0].parent / "model.pt"
         if model_file.exists():
             outputs.append(model_file)
@@ -94,7 +94,7 @@ def run(args):
         # Direct downstream commands must still use the same assemblies and IDs.
         stage(root, "prepare", [s["contigs"] for s in samples], [reference, model_reference, contig_map],
               [args.contig_ids, args.min_contig_length, [s["sample"] for s in samples]],
-              lambda: prepare_reference(samples, prepared, args.contig_ids, args.min_contig_length))
+              lambda: prepare_reference(samples, prepared, args.contig_ids, args.min_contig_length), args.force)
     if args.command == "prepare":
         return
 
@@ -172,7 +172,7 @@ def run(args):
         result_dir = root / "bins" / sample_name
         stage(root, f"bin_{sample_name}", [graph, graphs / f"{sample_name}_contigs.json", model_reference,
                                            markers / "bac120.tbl", markers / "ar53.tbl"],
-              [result_dir / "bin_quality.tsv", result_dir / "membership.tsv", result_dir / "unbinned.fasta", result_dir / "rng_state.pt"],
+              [result_dir / "bin_quality.tsv", result_dir / "membership.tsv", result_dir / "assignment_conflicts.tsv", result_dir / "rng_state.pt"],
               [args.seed, device, args.threads, args.epochs, args.adapt_epochs, args.rounds, args.clustering_mode],
               lambda s=sample_name, p=result_dir: bin_sample(s, graphs, model_reference, marker_index, p,
                   device, args.epochs, args.adapt_epochs, args.rounds, args.clustering_mode), args.force)

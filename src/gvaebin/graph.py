@@ -110,7 +110,7 @@ def build_dgl_graph(src_nodes, dst_nodes, edge_types, weights, num_nodes, abunda
     return g
 
 
-def build_graphs(samples, prepared, features, output, abundance="coverage", fixed_k=None):
+def build_graphs(samples, prepared, features, output, abundance="rpkm", fixed_k=None):
     """Use all samples as abundance dimensions, then build one graph per assembly."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
